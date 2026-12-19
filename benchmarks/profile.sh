@@ -3,7 +3,7 @@
 # summaries to benchmarks/profile/.
 #
 #   Nsight Systems: kernel, memcpy and CUDA API time    (always)
-#   Nsight Compute: matrix_power_kernel details        (if counters allowed)
+#   Nsight Compute: gravity_kernel details        (if counters allowed)
 #
 # Run from anywhere: ./benchmarks/profile.sh [N]
 #
@@ -36,13 +36,13 @@ for report in cuda_gpu_kern_sum cuda_gpu_mem_time_sum cuda_api_sum; do
         grep -v '^$' > "$out/nsys_${report}_n$n.csv"
 done
 
-# matrix_power_kernel takes most of the kernel time (see the nsys summary).
-if $NCU --profile-from-start off -k matrix_power_kernel -c 1 \
+# gravity_kernel is the only kernel in a gravity call.
+if $NCU --profile-from-start off -k gravity_kernel -c 1 \
     --section SpeedOfLight --section Occupancy --section LaunchStats \
     --section ComputeWorkloadAnalysis --csv --page details \
     "$bin" "$n" > "$tmp/ncu.csv" 2> "$tmp/ncu.log" &&
     grep -q '"ID"' "$tmp/ncu.csv"; then
-    grep -v '^==PROF==' "$tmp/ncu.csv" > "$out/ncu_matrix_power_kernel_n$n.csv"
+    grep -v '^==PROF==' "$tmp/ncu.csv" > "$out/ncu_gravity_kernel_n$n.csv"
 else
     echo "Nsight Compute step skipped:"
     grep -h "==ERROR==" "$tmp/ncu.csv" "$tmp/ncu.log" || cat "$tmp/ncu.log"

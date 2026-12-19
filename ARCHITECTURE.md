@@ -42,7 +42,9 @@ Physics-Engine/
 │   │   │   ├── collision.c
 │   │   │   ├── collision.h
 │   │   │   ├── gravity.c
-│   │   │   └── gravity.h
+│   │   │   ├── gravity.h
+│   │   │   ├── gravity_gpu.cu
+│   │   │   └── gravity_gpu.h
 │   │   ├── CMakeLists.txt
 │   │   ├── sim.c
 │   │   └── sim.h
@@ -90,7 +92,8 @@ Physics-Engine/
 │   │   ├── test_aabb.c
 │   │   ├── test_collision.c
 │   │   ├── test_inelastic_collision.c
-│   │   └── test_newtonian_gravity.c
+│   │   ├── test_newtonian_gravity.c
+│   │   └── test_sim_run.c
 │   ├── math/
 │   │   ├── test_matrix_add.c
 │   │   ├── test_matrix_mul.c
@@ -126,7 +129,8 @@ Directory Overview
             - `octree.h`/`octree.c`: Integer-indexed node-pool octree for broad-phase detection. The entire tree lives in a flat `OctreePool` array (no dynamic allocation, no interior pointers), making it straightforward to upload to GPU memory in the future. Objects are inserted into every overlapping leaf; candidate pairs are collected by iterating leaves.
             - `sat.h`/`sat.c`: SAT narrow-phase. Tests face normals of both objects plus all edge×edge cross-product axes. Parallelised with OpenMP (`#pragma omp parallel for`) when available.
         - `logic/forces/`: Force and impulse implementations.
-            - `gravity.c`/`gravity.h`: Newtonian N-body gravity, decomposed into matrix operations and routed to Fortran or CUDA based on body count.
+            - `gravity.c`/`gravity.h`: Newtonian N-body gravity. Routes to Fortran or CUDA based on body count; the Fortran path is decomposed into matrix operations.
+            - `gravity_gpu.cu`/`gravity_gpu.h`: The CUDA path: gravity and Verlet kernels working on bodies that stay in GPU memory (`GpuBodies`).
             - `collision.c`/`collision.h`: Inelastic collision response (`inelastic_collision()`). Projects velocities onto the centre-to-centre normal, applies the 1D inelastic formula with a caller-supplied coefficient of restitution, and updates velocities in place. Tangential components are unchanged.
     - `models/`: Data structures for simulation objects. `object.h`/`object.c` define `PhysicsObject` (mass, position, velocity, acceleration, force — all using `Vec3` — plus an optional convex mesh: up to `PHYS_MAX_VERTICES=64` local-space vertices and `PHYS_MAX_FACES=32` triangular faces) and the two halves of a Velocity Verlet step: `object_update_position()` (half-step velocity, then move) and `object_update_velocity()` (new acceleration from the accumulated force, finish the velocity, reset the force). Objects with `vertex_count == 0` are treated as point masses and bypass collision detection.
     - `main.cpp`: Entry point. Orchestrates the simulation and exercises the engine's subsystems.
@@ -172,7 +176,9 @@ A core design principle of the engine is adaptive backend selection. Each subsys
 
 The `math/` layer exposes this through a `use_gpu` flag on every operation. Higher-level subsystems evaluate their own threshold conditions and pass the appropriate flag down. For example, the gravity subsystem currently routes:
 
-- **≤ 256 bodies** → Fortran (CPU): problem is small enough that Fortran's tight-loop optimisations outperform the cost of GPU dispatch and memory transfers.
-- **> 256 bodies** → CUDA (GPU): parallelism benefits exceed dispatch overhead at this scale.
+- **≤ 32 bodies** → Fortran (CPU): the problem is small enough that the fixed cost of a GPU call outweighs the work.
+- **> 32 bodies** → CUDA (GPU): one kernel evaluates the same formula directly. If the GPU is missing or fails, the run carries on with Fortran.
+
+Above the threshold `sim_run` also keeps the bodies in GPU memory for the whole run. Masses, positions, velocities and accelerations are uploaded once, the Verlet step runs on them in place, and results come back at the end. Collision detection runs on the CPU, so scenes with two or more meshes copy the bodies back every tick and upload them again only when something collided.
 
 As additional subsystems are implemented (collision detection, constraint solving, etc.), they will follow the same pattern with thresholds tuned for their specific computational characteristics.

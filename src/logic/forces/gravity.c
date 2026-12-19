@@ -32,13 +32,13 @@ const double g = 6.67430e-11;
 // the boundary on target hardware — the fixed cost of a CUDA call (allocation,
 // two copies, kernel launch) dominates for small N.
 //
-// 256 comes from benchmarks/CROSSOVER.md: on an RTX 3070 against one Ryzen 7
-// 5800X core, the two backends break even at about N = 256.
+// 32 comes from benchmarks/CROSSOVER.md: on an RTX 3070 against one Ryzen 7
+// 5800X core, the two backends break even at about N = 32.
 //
 // Can be overridden at compile time (-DGRAVITY_GPU_THRESHOLD=...) to force a
 // backend, e.g. 0 for always CUDA or INT_MAX for always Fortran.
 #ifndef GRAVITY_GPU_THRESHOLD
-#define GRAVITY_GPU_THRESHOLD 256
+#define GRAVITY_GPU_THRESHOLD 32
 #endif
 
 bool gravity_use_gpu(int count) {
