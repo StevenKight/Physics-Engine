@@ -14,8 +14,10 @@
 /* ------------------------------------------------------------------ */
 
 static int alloc_node(OctreePool *pool, AABB bounds, int depth) {
-    if (pool->node_count >= OCTREE_MAX_NODES)
+    if (pool->node_count >= OCTREE_MAX_NODES) {
+        pool->dropped = 1;
         return OCTREE_NULL;
+    }
 
     int idx = pool->node_count++;
     OctreeNode *n = &pool->nodes[idx];
@@ -66,11 +68,11 @@ static void insert_body(OctreePool *pool, int node_idx, int body_idx,
     if (node->is_leaf) {
         if (node->body_count < OCTREE_LEAF_CAPACITY ||
             node->depth >= OCTREE_MAX_DEPTH) {
-            /* Store directly (at max depth we may exceed capacity, but the
-               body count stays finite since it is bounded by the object count).
-             */
+            /* A full leaf at max depth cannot grow: the body is lost here. */
             if (node->body_count < OCTREE_LEAF_CAPACITY)
                 node->body_indices[node->body_count++] = body_idx;
+            else
+                pool->dropped = 1;
             return;
         }
 
@@ -117,6 +119,7 @@ static void insert_body(OctreePool *pool, int node_idx, int body_idx,
 
 void octree_build(OctreePool *pool, const PhysicsObject *objects, int count) {
     pool->node_count = 0;
+    pool->dropped = 0;
 
     if (count == 0) {
         alloc_node(pool, (AABB){{0, 0, 0}, {0, 0, 0}}, 0);

@@ -54,10 +54,14 @@ typedef struct {
  *
  * nodes[0] is always the root. node_count is the next free slot index.
  * The caller owns the memory (stack, static, or caller-malloc).
+ * dropped is set by octree_build() when the tree could not hold every body
+ * (pool full, or a full leaf at max depth). Its pairs may then be missing, so
+ * the caller must not trust octree_query_pairs() for that build.
  */
 typedef struct {
     OctreeNode nodes[OCTREE_MAX_NODES];
     int node_count;
+    int dropped;
 } OctreePool;
 
 /**
