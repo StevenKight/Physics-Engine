@@ -6,6 +6,7 @@
  */
 
 #include "octree.h"
+#include <stdlib.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -150,56 +151,81 @@ void octree_build(OctreePool *pool, const PhysicsObject *objects, int count) {
 /* Pair collection                                                        */
 /* ------------------------------------------------------------------ */
 
-/* Linear-scan deduplication — O(P) per emit, suitable for small P.
-   Replace with a hash set or sort+unique for large-N optimisation. */
-static int pair_seen(const CollisionPair *pairs, int count, int ia, int ib) {
-    for (int k = 0; k < count; k++) {
-        if (pairs[k].index_a == ia && pairs[k].index_b == ib)
-            return 1;
-    }
-    return 0;
+/* Raw pairs land here, repeats included (a pair spanning k leaves is emitted
+   k times). 4x the output capacity leaves room before compaction is needed. */
+#define SCRATCH_CAP (4 * COLLISION_MAX_PAIRS)
+static CollisionPair s_scratch[SCRATCH_CAP];
+static int s_n;     /* entries in s_scratch */
+static int s_limit; /* most unique pairs to keep */
+static int s_done;  /* s_limit unique pairs found: stop collecting */
+
+static int cmp_pair(const void *x, const void *y) {
+    const CollisionPair *a = x, *b = y;
+    if (a->index_a != b->index_a)
+        return a->index_a < b->index_a ? -1 : 1;
+    return (a->index_b > b->index_b) - (a->index_b < b->index_b);
 }
 
-static void emit_pair(CollisionPair *pairs_out, int *pair_count, int max_pairs,
-                      int ia, int ib) {
+/* Sort and drop repeats; keep only the s_limit lowest pairs. */
+static void compact(void) {
+    qsort(s_scratch, s_n, sizeof(CollisionPair), cmp_pair);
+    int u = 0;
+    for (int k = 0; k < s_n; k++) {
+        if (u > 0 && cmp_pair(&s_scratch[u - 1], &s_scratch[k]) == 0)
+            continue;
+        s_scratch[u++] = s_scratch[k];
+    }
+    s_n = u;
+    if (s_n >= s_limit) {
+        s_n = s_limit;
+        s_done = 1;
+    }
+}
+
+static void emit_pair(int ia, int ib) {
     if (ia > ib) {
         int t = ia;
         ia = ib;
         ib = t;
     } /* canonical: smaller index first */
-    if (*pair_count >= max_pairs)
-        return;
-    if (pair_seen(pairs_out, *pair_count, ia, ib))
-        return;
-    pairs_out[(*pair_count)++] = (CollisionPair){.index_a = ia, .index_b = ib};
+    if (s_n == SCRATCH_CAP) {
+        compact();
+        if (s_done)
+            return;
+    }
+    s_scratch[s_n++] = (CollisionPair){.index_a = ia, .index_b = ib};
 }
 
-static void collect_leaf_pairs(const OctreePool *pool, int node_idx,
-                               CollisionPair *pairs_out, int *pair_count,
-                               int max_pairs) {
+static void collect_leaf_pairs(const OctreePool *pool, int node_idx) {
     const OctreeNode *node = &pool->nodes[node_idx];
 
     if (node->is_leaf) {
         /* All combinations of the k bodies in this leaf. */
         for (int i = 0; i < node->body_count; i++) {
             for (int j = i + 1; j < node->body_count; j++) {
-                emit_pair(pairs_out, pair_count, max_pairs,
-                          node->body_indices[i], node->body_indices[j]);
+                if (s_done)
+                    return;
+                emit_pair(node->body_indices[i], node->body_indices[j]);
             }
         }
     } else {
-        for (int c = 0; c < 8; c++) {
+        for (int c = 0; c < 8 && !s_done; c++) {
             if (node->children[c] != OCTREE_NULL)
-                collect_leaf_pairs(pool, node->children[c], pairs_out,
-                                   pair_count, max_pairs);
+                collect_leaf_pairs(pool, node->children[c]);
         }
     }
 }
 
 int octree_query_pairs(const OctreePool *pool, CollisionPair *pairs_out,
                        int max_pairs) {
-    int pair_count = 0;
+    s_n = 0;
+    s_done = 0;
+    s_limit = max_pairs < COLLISION_MAX_PAIRS ? max_pairs : COLLISION_MAX_PAIRS;
+    if (s_limit <= 0)
+        return 0;
     if (pool->node_count > 0)
-        collect_leaf_pairs(pool, 0, pairs_out, &pair_count, max_pairs);
-    return pair_count;
+        collect_leaf_pairs(pool, 0);
+    compact();
+    memcpy(pairs_out, s_scratch, s_n * sizeof(CollisionPair));
+    return s_n;
 }
