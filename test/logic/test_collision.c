@@ -198,9 +198,8 @@ static char *test_detect_no_duplicates() {
 
 static char *test_detect_determinism() {
     /*
-     * Two runs on identical input must find the same SET of pairs.
-     * Element-wise order is not guaranteed: OpenMP merges per-thread results
-     * in whichever order threads finish, so order can vary between runs.
+     * Two runs on identical input must give the same pairs in the same order:
+     * candidates come out sorted and the narrow phase keeps that order.
      */
     PhysicsObject objects[3];
     make_unit_cube(&objects[0], 1.0, 0.0, 0.0, 0.0);
@@ -213,18 +212,10 @@ static char *test_detect_determinism() {
 
     mu_assert("same count on second run", n1 == n2);
 
-    /* Every pair in run 1 must appear somewhere in run 2. */
-    for (int i = 0; i < n1; i++) {
-        int found = 0;
-        for (int j = 0; j < n2; j++) {
-            if (pairs1[i].index_a == pairs2[j].index_a &&
-                pairs1[i].index_b == pairs2[j].index_b) {
-                found = 1;
-                break;
-            }
-        }
-        mu_assert("every pair from run 1 appears in run 2", found);
-    }
+    for (int i = 0; i < n1; i++)
+        mu_assert("same pair at the same position in run 2",
+                  pairs1[i].index_a == pairs2[i].index_a &&
+                      pairs1[i].index_b == pairs2[i].index_b);
     return NULL;
 }
 

@@ -43,8 +43,9 @@ int sat_test_one(const PhysicsObject *a, const PhysicsObject *b);
 /**
  * @brief Run SAT over an array of candidate pairs and write confirmed hits.
  *
- * Iterates candidates[0..num_candidates-1] sequentially with OpenMP
- * parallelism. Confirmed pairs are written to pairs_out up to max_pairs.
+ * Tests candidates[0..num_candidates-1] in parallel with OpenMP. Confirmed
+ * pairs are written to pairs_out in candidate order (so the same input gives
+ * the same output whatever the thread count), up to max_pairs.
  *
  * @param objects        Flat array of PhysicsObject.
  * @param candidates     Broad-phase candidate pairs (from octree_query_pairs).
