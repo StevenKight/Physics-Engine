@@ -9,6 +9,7 @@
  */
 
 #include "collision/collision.h"
+#include "collision/octree.h"
 #include "collision/sat.h"
 #include "test_runner.h"
 #include <string.h>
@@ -254,6 +255,68 @@ static char *test_detect_overflow() {
     return check_overflow();
 }
 
+static int pair_less(CollisionPair p, CollisionPair q) {
+    return p.index_a < q.index_a ||
+           (p.index_a == q.index_a && p.index_b < q.index_b);
+}
+
+/* Octree alone, scratch buffer filled mid-collection with nothing dropped:
+   exercises compact() and the max_pairs cutoff. Overlapping cubes sit in many
+   shared leaves, so the raw emit count passes SCRATCH_CAP (4 x MAX_PAIRS). */
+static char *test_octree_compaction() {
+    enum { G = 12, N = G * G * 3 };
+    static PhysicsObject objects[N];
+    static OctreePool pool;
+    static CollisionPair full[COLLISION_MAX_PAIRS], cut[100];
+    static char shares[N][N];
+
+    for (int i = 0; i < N; i++)
+        make_unit_cube(&objects[i], 1.0, 0.7 * (i % G), 0.7 * ((i / G) % G),
+                       0.7 * (i / (G * G)));
+    octree_build(&pool, objects, N);
+    mu_assert("scene must not drop bodies", pool.dropped == 0);
+
+    long raw = 0;
+    int expect = 0;
+    for (int n = 0; n < pool.node_count; n++) {
+        const OctreeNode *nd = &pool.nodes[n];
+        if (!nd->is_leaf)
+            continue;
+        for (int i = 0; i < nd->body_count; i++)
+            for (int j = i + 1; j < nd->body_count; j++) {
+                int a = nd->body_indices[i], b = nd->body_indices[j];
+                raw++;
+                if (a > b) {
+                    int t = a;
+                    a = b;
+                    b = t;
+                }
+                if (!shares[a][b]) {
+                    shares[a][b] = 1;
+                    expect++;
+                }
+            }
+    }
+    mu_assert("scene must overflow the scratch buffer",
+              raw > 4 * COLLISION_MAX_PAIRS);
+    mu_assert("scene must stay under max pairs", expect < COLLISION_MAX_PAIRS);
+    mu_assert("scene must have > 100 pairs", expect > 100);
+
+    int n = octree_query_pairs(&pool, full, COLLISION_MAX_PAIRS);
+    mu_assert("full run returns every unique shared-leaf pair", n == expect);
+    for (int k = 1; k < n; k++)
+        mu_assert("full run strictly increasing",
+                  pair_less(full[k - 1], full[k]));
+
+    n = octree_query_pairs(&pool, cut, 100);
+    mu_assert("capped run returns 100 pairs", n == 100);
+    for (int k = 0; k < 100; k++)
+        mu_assert("capped run is the first 100 of the full run",
+                  cut[k].index_a == full[k].index_a &&
+                      cut[k].index_b == full[k].index_b);
+    return NULL;
+}
+
 static const TestCase tests[] = {
     {"sat_separated", test_sat_separated},
     {"sat_overlapping", test_sat_overlapping},
@@ -267,6 +330,7 @@ static const TestCase tests[] = {
     {"detect_no_duplicates", test_detect_no_duplicates},
     {"detect_determinism", test_detect_determinism},
     {"detect_overflow", test_detect_overflow},
+    {"octree_compaction", test_octree_compaction},
 };
 
 int main(void) {
