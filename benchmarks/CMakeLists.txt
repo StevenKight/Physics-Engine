@@ -29,4 +29,4 @@ target_compile_definitions(profile_gravity PRIVATE USE_CUDA
     GRAVITY_GPU_THRESHOLD=0)
 target_include_directories(profile_gravity PRIVATE
     ${CMAKE_SOURCE_DIR}/src/logic)
-target_link_libraries(profile_gravity PRIVATE models_lib math_lib CUDA::cudart)
+target_link_libraries(profile_gravity PRIVATE forces_lib CUDA::cudart)

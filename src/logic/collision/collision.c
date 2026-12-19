@@ -18,9 +18,6 @@
  */
 static OctreePool s_pool;
 
-/* Heuristic: up to 8 broad-phase candidates per confirmed pair. */
-#define MAX_CANDIDATES 8192
-
 int collision_detect(const PhysicsObject *objects, int count,
                      CollisionPair *pairs_out, int max_pairs) {
     if (count <= 1 || !pairs_out || max_pairs <= 0)
@@ -29,9 +26,9 @@ int collision_detect(const PhysicsObject *objects, int count,
     /* --- Phase 1: broad phase --- */
     octree_build(&s_pool, objects, count);
 
-    static CollisionPair s_candidates[MAX_CANDIDATES];
+    static CollisionPair s_candidates[COLLISION_MAX_PAIRS];
     int n_candidates =
-        octree_query_pairs(&s_pool, s_candidates, MAX_CANDIDATES);
+        octree_query_pairs(&s_pool, s_candidates, COLLISION_MAX_PAIRS);
 
     if (n_candidates == 0)
         return 0;
