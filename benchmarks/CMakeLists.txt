@@ -15,9 +15,18 @@ add_executable(bench_cuda bench.cpp ${GRAVITY_SOURCE})
 target_compile_definitions(bench_cuda PRIVATE BENCH_BACKEND="cuda"
     USE_CUDA GRAVITY_GPU_THRESHOLD=0)
 
+# Multithreaded CPU baseline. It brings its own newtonian_gravity(), tuned for
+# the machine it is built on so the CUDA speedup is measured against a strong
+# CPU version.
+add_executable(bench_openmp bench.cpp gravity_openmp.c)
+target_compile_definitions(bench_openmp PRIVATE BENCH_BACKEND="openmp")
+target_link_libraries(bench_openmp PRIVATE OpenMP::OpenMP_C m)
+set_source_files_properties(gravity_openmp.c PROPERTIES
+    COMPILE_OPTIONS "-O3;-march=native;-fno-math-errno")
+
 # cudart is linked directly so bench.cpp can check for CUDA errors.
 find_package(CUDAToolkit REQUIRED)
-foreach(target bench_router bench_fortran bench_cuda)
+foreach(target bench_router bench_fortran bench_cuda bench_openmp)
     target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/src/logic)
     target_link_libraries(${target} PRIVATE logic_lib OpenMP::OpenMP_CXX
         CUDA::cudart)

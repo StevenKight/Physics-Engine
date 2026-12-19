@@ -18,7 +18,8 @@
 // Arrays of `count` doubles packed back to back in one buffer.
 enum { MASS, PX, PY, PZ, VX, VY, VZ, AX, AY, AZ, FIELDS };
 
-static const int BLOCK_SIZE = 128;
+// Fastest of 16, 32, 64 and 128 on an RTX 3070 for N up to 8192.
+static const int BLOCK_SIZE = 32;
 
 struct GpuBodies {
     int count;

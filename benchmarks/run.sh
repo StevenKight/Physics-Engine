@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the benchmarks in Release mode, records the environment and runs all
-# three backends into a timestamped CSV under benchmarks/results/.
+# four backends into a timestamped CSV under benchmarks/results/.
 #
 # Run from anywhere: ./benchmarks/run.sh
 # Takes about 40 minutes. Close other heavy programs first; the timings are
@@ -18,7 +18,7 @@ mkdir -p benchmarks/results
 out="benchmarks/results/bench_$(date -u +%Y%m%dT%H%M%SZ).csv"
 echo "scenario,backend,threads,n,ticks,runs,median_ms,min_ms,max_ms,note" > "$out"
 
-for backend in fortran cuda router; do
+for backend in fortran openmp cuda router; do
     "./build/bench/benchmarks/bench_$backend" "$out"
 done
 
