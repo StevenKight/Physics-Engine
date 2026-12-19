@@ -6,13 +6,13 @@
 
 A research project building a physics simulation engine using C/C++, Fortran, and CUDA. The goal is N-body gravity and convex collision simulation with computation routed to whatever hardware makes the most sense for the job.
 
-The short version: CUDA handles the big parallel workloads, Fortran handles small tight-loop numerical operations where it genuinely outperforms the alternatives, and C++ manages everything in between. Getting all three to compile together through CMake was its own adventure.
+The short version: CUDA handles the big parallel workloads, Fortran handles small problems where a GPU call costs more than the work itself, and C/C++ manages everything in between. Getting all three to compile together through CMake was its own adventure.
 
 ---
 
 ## Why This Stack
 
-CUDA for GPU-accelerated parallel work is a straightforward choice. The Fortran decision gets more questions — the reasoning is that for small, tight numerical loops, Fortran's array handling and compiler optimizations are hard to beat and don't carry the overhead of GPU dispatch. Rather than forcing everything onto the GPU, the idea is to use the right tool for the scale of the problem.
+CUDA for GPU-accelerated parallel work is a straightforward choice. The Fortran decision gets more questions. Its array syntax maps closely to the matrix form the physics is derived in, and it avoids the fixed cost of a GPU call, so it beats CUDA below about 30 bodies. It isn't the fastest CPU option, though: in the [benchmarks](#gravity-on-the-gpu), a direct OpenMP loop beats the Fortran matrix path at every size. Rather than forcing everything onto the GPU, the idea is to use the right tool for the scale of the problem, and to measure where that line falls.
 
 C/C++ ties it all together and handles the core simulation logic.
 
