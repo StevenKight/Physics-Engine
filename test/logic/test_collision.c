@@ -9,9 +9,13 @@
  */
 
 #include "collision/collision.h"
+#include "collision/octree.h"
 #include "collision/sat.h"
 #include "test_runner.h"
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Test fixtures                                                          */
@@ -198,9 +202,8 @@ static char *test_detect_no_duplicates() {
 
 static char *test_detect_determinism() {
     /*
-     * Two runs on identical input must find the same SET of pairs.
-     * Element-wise order is not guaranteed: OpenMP merges per-thread results
-     * in whichever order threads finish, so order can vary between runs.
+     * Two runs on identical input must give the same pairs in the same order:
+     * candidates come out sorted and the narrow phase keeps that order.
      */
     PhysicsObject objects[3];
     make_unit_cube(&objects[0], 1.0, 0.0, 0.0, 0.0);
@@ -213,18 +216,104 @@ static char *test_detect_determinism() {
 
     mu_assert("same count on second run", n1 == n2);
 
-    /* Every pair in run 1 must appear somewhere in run 2. */
-    for (int i = 0; i < n1; i++) {
-        int found = 0;
-        for (int j = 0; j < n2; j++) {
-            if (pairs1[i].index_a == pairs2[j].index_a &&
-                pairs1[i].index_b == pairs2[j].index_b) {
-                found = 1;
-                break;
-            }
-        }
-        mu_assert("every pair from run 1 appears in run 2", found);
+    for (int i = 0; i < n1; i++)
+        mu_assert("same pair at the same position in run 2",
+                  pairs1[i].index_a == pairs2[i].index_a &&
+                      pairs1[i].index_b == pairs2[i].index_b);
+    return NULL;
+}
+
+/* 50 coincident cubes: overflows the octree (depth and pool) and the old
+   1024-hits-per-thread buffer. All C(50,2) = 1225 pairs must come back, once
+   each, in ascending order. */
+static char *check_overflow(void) {
+    enum { N = 50, EXPECT = N * (N - 1) / 2 };
+    static PhysicsObject objects[N];
+    static CollisionPair pairs[COLLISION_MAX_PAIRS];
+    for (int i = 0; i < N; i++)
+        make_unit_cube(&objects[i], 1.0, 0.0, 0.0, 0.0);
+
+    int n = collision_detect(objects, N, pairs, COLLISION_MAX_PAIRS);
+    mu_assert("50 coincident cubes → 1225 pairs", n == EXPECT);
+    for (int k = 1; k < n; k++) {
+        int up = pairs[k].index_a > pairs[k - 1].index_a ||
+                 (pairs[k].index_a == pairs[k - 1].index_a &&
+                  pairs[k].index_b > pairs[k - 1].index_b);
+        mu_assert("pairs strictly increasing by (a, b)", up);
     }
+    return NULL;
+}
+
+static char *test_detect_overflow() {
+    char *err;
+#ifdef _OPENMP
+    omp_set_num_threads(1);
+    if ((err = check_overflow()))
+        return err;
+    omp_set_num_threads(4);
+#endif
+    return check_overflow();
+}
+
+static int pair_less(CollisionPair p, CollisionPair q) {
+    return p.index_a < q.index_a ||
+           (p.index_a == q.index_a && p.index_b < q.index_b);
+}
+
+/* Octree alone, scratch buffer filled mid-collection with nothing dropped:
+   exercises compact() and the max_pairs cutoff. Overlapping cubes sit in many
+   shared leaves, so the raw emit count passes SCRATCH_CAP (4 x MAX_PAIRS). */
+static char *test_octree_compaction() {
+    enum { G = 12, N = G * G * 3 };
+    static PhysicsObject objects[N];
+    static OctreePool pool;
+    static CollisionPair full[COLLISION_MAX_PAIRS], cut[100];
+    static char shares[N][N];
+
+    for (int i = 0; i < N; i++)
+        make_unit_cube(&objects[i], 1.0, 0.7 * (i % G), 0.7 * ((i / G) % G),
+                       0.7 * (i / (G * G)));
+    octree_build(&pool, objects, N);
+    mu_assert("scene must not drop bodies", pool.dropped == 0);
+
+    long raw = 0;
+    int expect = 0;
+    for (int n = 0; n < pool.node_count; n++) {
+        const OctreeNode *nd = &pool.nodes[n];
+        if (!nd->is_leaf)
+            continue;
+        for (int i = 0; i < nd->body_count; i++)
+            for (int j = i + 1; j < nd->body_count; j++) {
+                int a = nd->body_indices[i], b = nd->body_indices[j];
+                raw++;
+                if (a > b) {
+                    int t = a;
+                    a = b;
+                    b = t;
+                }
+                if (!shares[a][b]) {
+                    shares[a][b] = 1;
+                    expect++;
+                }
+            }
+    }
+    mu_assert("scene must overflow the scratch buffer",
+              raw > 4 * COLLISION_MAX_PAIRS);
+    mu_assert("scene must stay under max pairs", expect < COLLISION_MAX_PAIRS);
+    mu_assert("scene must have > 100 pairs", expect > 100);
+
+    int n = octree_query_pairs(&pool, full, COLLISION_MAX_PAIRS);
+    mu_assert("full run returns every unique shared-leaf pair", n == expect);
+    for (int k = 1; k < n; k++)
+        mu_assert("full run strictly increasing",
+                  pair_less(full[k - 1], full[k]));
+
+    n = octree_query_pairs(&pool, cut, 100);
+    mu_assert("capped run returns 100 pairs", n == 100);
+    for (int k = 0; k < 100; k++)
+        mu_assert("capped run is the first 100 of the full run",
+                  cut[k].index_a == full[k].index_a &&
+                      cut[k].index_b == full[k].index_b);
     return NULL;
 }
 
@@ -240,6 +329,8 @@ static const TestCase tests[] = {
     {"detect_three_all_overlap", test_detect_three_all_overlap},
     {"detect_no_duplicates", test_detect_no_duplicates},
     {"detect_determinism", test_detect_determinism},
+    {"detect_overflow", test_detect_overflow},
+    {"octree_compaction", test_octree_compaction},
 };
 
 int main(void) {

@@ -43,6 +43,9 @@ typedef struct {
  *   collects candidate pairs that share at least one octree leaf.
  * Phase 2 (narrow): runs SAT on each candidate and retains only true
  *   intersections.
+ * If the octree cannot hold every body, the broad phase tests every pair's
+ * AABB directly for that call. Pairs come out in ascending (index_a, index_b)
+ * order, each once.
  *
  * Objects with vertex_count == 0 are treated as points in the broad phase and
  * skipped by the narrow phase (they produce no confirmed pairs).

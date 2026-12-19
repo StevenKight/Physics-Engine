@@ -9,7 +9,8 @@
  * Objects are inserted into every leaf whose bounds overlap their AABB, so
  * two spatially overlapping objects always share at least one leaf. Candidate
  * pairs are then collected by iterating leaves and testing all pairs within
- * each one, with deduplication so each unordered pair appears exactly once.
+ * each one, then sorting and removing repeats so each unordered pair appears
+ * exactly once, in ascending (index_a, index_b) order.
  *
  * @author Steven Kight
  */
@@ -53,10 +54,14 @@ typedef struct {
  *
  * nodes[0] is always the root. node_count is the next free slot index.
  * The caller owns the memory (stack, static, or caller-malloc).
+ * dropped is set by octree_build() when the tree could not hold every body
+ * (pool full, or a full leaf at max depth). Its pairs may then be missing, so
+ * the caller must not trust octree_query_pairs() for that build.
  */
 typedef struct {
     OctreeNode nodes[OCTREE_MAX_NODES];
     int node_count;
+    int dropped;
 } OctreePool;
 
 /**
@@ -75,8 +80,11 @@ void octree_build(OctreePool *pool, const PhysicsObject *objects, int count);
  * @brief Collect all AABB-overlapping candidate pairs from the tree.
  *
  * Iterates every leaf and emits each unique (index_a < index_b) pair of
- * objects that share that leaf. Deduplicates via a linear scan so pairs
- * that appear in multiple leaves are emitted only once.
+ * objects that share that leaf. Pairs that appear in multiple leaves are
+ * removed by sort + unique, so the output is sorted by (index_a, index_b)
+ * with no repeats. If more than max_pairs unique pairs exist, the
+ * max_pairs lowest found when collection stopped are returned.
+ * Uses a static scratch buffer: not thread-safe.
  *
  * @param pool       Tree built by octree_build().
  * @param pairs_out  Caller-allocated output buffer.

@@ -9,6 +9,8 @@
 
 #include "sat.h"
 #include "../../math/vec3.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 /* ------------------------------------------------------------------ */
 /* Internal helpers                                                      */
@@ -133,53 +135,31 @@ void sat_test_pairs(const PhysicsObject *objects,
      *   }
      */
 
-    /* Collect per-thread results then merge to avoid lock contention. */
-#ifdef _OPENMP
-#pragma omp parallel
-    {
-        CollisionPair local_buf[1024];
-        int local_count = 0;
+    if (num_candidates <= 0)
+        return;
 
-#pragma omp for schedule(dynamic)
-        for (int k = 0; k < num_candidates; k++) {
-            int ia = candidates[k].index_a;
-            int ib = candidates[k].index_b;
-
-            /* Skip objects without meshes. */
-            if (objects[ia].vertex_count == 0 || objects[ib].vertex_count == 0)
-                continue;
-            if (objects[ia].face_count == 0 || objects[ib].face_count == 0)
-                continue;
-
-            if (sat_test_one(&objects[ia], &objects[ib])) {
-                if (local_count < 1024)
-                    local_buf[local_count++] =
-                        (CollisionPair){.index_a = ia, .index_b = ib};
-            }
-        }
-
-#pragma omp critical
-        {
-            for (int k = 0; k < local_count && *out_count < max_pairs; k++)
-                pairs_out[(*out_count)++] = local_buf[k];
-        }
+    /* Each iteration writes only its own flag, so the copy below keeps
+       candidate order whatever the thread count. */
+    char *hit = malloc(num_candidates);
+    if (!hit) {
+        fprintf(stderr, "sat_test_pairs: out of memory, no pairs returned\n");
+        return;
     }
-#else
+
+#pragma omp parallel for schedule(dynamic)
     for (int k = 0; k < num_candidates; k++) {
         int ia = candidates[k].index_a;
         int ib = candidates[k].index_b;
 
-        if (objects[ia].vertex_count == 0 || objects[ib].vertex_count == 0)
-            continue;
-        if (objects[ia].face_count == 0 || objects[ib].face_count == 0)
-            continue;
-
-        if (*out_count >= max_pairs)
-            break;
-
-        if (sat_test_one(&objects[ia], &objects[ib]))
-            pairs_out[(*out_count)++] =
-                (CollisionPair){.index_a = ia, .index_b = ib};
+        /* Skip objects without meshes. */
+        hit[k] = objects[ia].vertex_count && objects[ib].vertex_count &&
+                 objects[ia].face_count && objects[ib].face_count &&
+                 sat_test_one(&objects[ia], &objects[ib]);
     }
-#endif
+
+    for (int k = 0; k < num_candidates && *out_count < max_pairs; k++)
+        if (hit[k])
+            pairs_out[(*out_count)++] = candidates[k];
+
+    free(hit);
 }
