@@ -12,6 +12,9 @@
 #include "collision/sat.h"
 #include "test_runner.h"
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Test fixtures                                                          */
@@ -219,6 +222,38 @@ static char *test_detect_determinism() {
     return NULL;
 }
 
+/* 50 coincident cubes: overflows the octree (depth and pool) and the old
+   1024-hits-per-thread buffer. All C(50,2) = 1225 pairs must come back, once
+   each, in ascending order. */
+static char *check_overflow(void) {
+    enum { N = 50, EXPECT = N * (N - 1) / 2 };
+    static PhysicsObject objects[N];
+    static CollisionPair pairs[COLLISION_MAX_PAIRS];
+    for (int i = 0; i < N; i++)
+        make_unit_cube(&objects[i], 1.0, 0.0, 0.0, 0.0);
+
+    int n = collision_detect(objects, N, pairs, COLLISION_MAX_PAIRS);
+    mu_assert("50 coincident cubes → 1225 pairs", n == EXPECT);
+    for (int k = 1; k < n; k++) {
+        int up = pairs[k].index_a > pairs[k - 1].index_a ||
+                 (pairs[k].index_a == pairs[k - 1].index_a &&
+                  pairs[k].index_b > pairs[k - 1].index_b);
+        mu_assert("pairs strictly increasing by (a, b)", up);
+    }
+    return NULL;
+}
+
+static char *test_detect_overflow() {
+    char *err;
+#ifdef _OPENMP
+    omp_set_num_threads(1);
+    if ((err = check_overflow()))
+        return err;
+    omp_set_num_threads(4);
+#endif
+    return check_overflow();
+}
+
 static const TestCase tests[] = {
     {"sat_separated", test_sat_separated},
     {"sat_overlapping", test_sat_overlapping},
@@ -231,6 +266,7 @@ static const TestCase tests[] = {
     {"detect_three_all_overlap", test_detect_three_all_overlap},
     {"detect_no_duplicates", test_detect_no_duplicates},
     {"detect_determinism", test_detect_determinism},
+    {"detect_overflow", test_detect_overflow},
 };
 
 int main(void) {
