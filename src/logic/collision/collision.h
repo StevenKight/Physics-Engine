@@ -26,6 +26,10 @@
 extern "C" {
 #endif
 
+/** Most broad-phase candidates examined per call, and so also the most
+ * confirmed pairs collision_detect() can return. */
+#define COLLISION_MAX_PAIRS 8192
+
 /** Indices of one confirmed colliding pair. Always index_a < index_b. */
 typedef struct {
     int index_a;

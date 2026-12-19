@@ -2,12 +2,13 @@
  * @file bench.cpp
  * @brief Times gravity and full simulation ticks across body counts.
  *
- * Built three times (see CMakeLists.txt), once per gravity backend: always
- * Fortran, always CUDA, and the default router. The backend is chosen at
- * compile time through GRAVITY_GPU_THRESHOLD and named by BENCH_BACKEND.
+ * Built four times (see CMakeLists.txt), once per gravity backend: always
+ * Fortran, always CUDA, the default router, and the OpenMP baseline in
+ * gravity_openmp.c. BENCH_BACKEND names the backend.
  *
  * Scenarios:
  *   gravity    newtonian_gravity() alone on point masses
+ *   sim_points sim_run() on point masses (no collisions)
  *   sim_sparse sim_run() with random boxes spread out (few collisions)
  *   sim_dense  sim_run() with random boxes packed so neighbours overlap
  *
@@ -24,6 +25,8 @@
 #include "forces/gravity.h"
 #include "sim.h"
 
+#include "../src/math/cuda/cuda_matrix.h"
+
 #include <cuda_runtime.h>
 #include <omp.h>
 #include <unistd.h>
@@ -39,13 +42,18 @@
 
 static const int RUNS = 10;
 static const int SIM_TICKS = 10;
-static const int MAX_N = 1 << 20;
+static const int MAX_N = 8192;
 
 // Stop going up in N once a single run takes longer than this.
 static const double TIME_LIMIT_MS = 30000.0;
 
-// newtonian_gravity() holds about 12 N×N double matrices at its peak.
-static double gravity_bytes(int n) { return 12.0 * n * n * sizeof(double); }
+static const std::string BACKEND = BENCH_BACKEND;
+
+// The Fortran backend holds about 12 N×N double matrices at its peak. The
+// others need a few arrays of N.
+static double gravity_bytes(int n) {
+    return BACKEND == "fortran" ? 12.0 * n * n * sizeof(double) : 0.0;
+}
 
 // Reads MemAvailable from /proc/meminfo. Falls back to the total physical
 // memory where that file can't be read.
@@ -181,11 +189,10 @@ static void sweep(const char *scenario, int threads, int ticks,
         t = {(t.median - overhead) / ticks, (t.min - overhead) / ticks,
              (t.max - overhead) / ticks};
 
-        // The CUDA matrix wrappers don't check for errors, so a failed
-        // cudaMalloc (out of GPU memory) would look like a very fast run.
-        // bench_fortran never uses the GPU, so it skips the check.
+        // After a CUDA error gravity falls back to Fortran, which would be
+        // recorded as a CUDA time. The CPU backends skip the check.
         cudaError_t err = cudaSuccess;
-        if (std::string(BENCH_BACKEND) != "fortran")
+        if (BACKEND == "cuda" || BACKEND == "router")
             err = cudaGetLastError();
         if (err != cudaSuccess) {
             fprintf(stderr, "CUDA error at n=%d: %s\n", n,
@@ -210,17 +217,29 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    const bool cpu_only = BACKEND == "fortran" || BACKEND == "openmp";
+    if (!cpu_only && !cuda_device_available()) {
+        fprintf(stderr, "bench_%s needs a CUDA device\n", BENCH_BACKEND);
+        return 1;
+    }
+
     csv = fopen(argv[1], "a");
     if (!csv) {
         perror(argv[1]);
         return 1;
     }
 
-    // Gravity has no OpenMP code, so it runs with one thread.
-    sweep("gravity", 1, 1, make_points, [](std::vector<PhysicsObject> &o) {
-        std::vector<Vec3> forces(o.size());
-        newtonian_gravity(o.data(), (int)o.size(), forces.data());
-    });
+    std::vector<int> all_threads = {1};
+    if (omp_get_num_procs() > 1)
+        all_threads.push_back(omp_get_num_procs());
+
+    // Only the OpenMP baseline has threaded gravity code.
+    for (int threads : BACKEND == "openmp" ? all_threads : std::vector<int>{1})
+        sweep("gravity", threads, 1, make_points,
+              [](std::vector<PhysicsObject> &o) {
+                  std::vector<Vec3> forces(o.size());
+                  newtonian_gravity(o.data(), (int)o.size(), forces.data());
+              });
 
     auto sim_ticks = [](std::vector<PhysicsObject> &o) {
         sim_run(o.data(), (int)o.size(), 1.0, SIM_TICKS);
@@ -233,14 +252,15 @@ int main(int argc, char **argv) {
         sim_run(o.data(), (int)o.size(), 1.0, 0);
     };
 
-    // The full tick depends on the gravity router, so only that build runs
-    // it, single threaded and with every core.
-    if (std::string(BENCH_BACKEND) == "router") {
-        std::vector<int> thread_counts = {1};
-        if (omp_get_num_procs() > 1)
-            thread_counts.push_back(omp_get_num_procs());
+    // Whole run on point masses: on the GPU the bodies never leave it.
+    if (BACKEND == "openmp" || BACKEND == "cuda")
+        sweep("sim_points", all_threads.back(), SIM_TICKS, make_points,
+              sim_ticks, sim_setup);
 
-        for (int threads : thread_counts) {
+    // The box scenes run as a user would get them, through the router, single
+    // threaded and with every core.
+    if (BACKEND == "router") {
+        for (int threads : all_threads) {
             sweep(
                 "sim_sparse", threads, SIM_TICKS,
                 [](int n) { return make_boxes(n, 3.0); }, sim_ticks, sim_setup);

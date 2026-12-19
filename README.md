@@ -23,7 +23,7 @@ C/C++ ties it all together and handles the core simulation logic.
 - CMake build system configured for all three languages compiling together; `Makefile` wraps common workflows (`build`, `test`, `package`, `clean`)
 - Complete matrix operation suite (addition, subtraction, multiplication, scalar operations, element-wise division, Hadamard product, power, row/column summing) implemented in both CUDA and Fortran backends
 - `Vec3` 3D vector type and `PhysicsObject` model with Velocity Verlet integration (`object_update_position` / `object_update_velocity`)
-- Newtonian N-body gravity with adaptive CPU/GPU routing (Fortran for ≤256 bodies, CUDA above that threshold)
+- Newtonian N-body gravity with adaptive CPU/GPU routing (Fortran for ≤32 bodies, CUDA above that threshold); on the GPU, bodies stay in device memory for the whole run
 - Two-phase collision detection: octree broad phase (AABB overlap) + SAT narrow phase (convex meshes; parallelised with OpenMP)
 - Inelastic collision response with configurable coefficient of restitution applied along the collision normal
 - Top-level `sim_run` simulation loop running collision detection and response, then a Velocity Verlet step with gravity evaluated at the updated positions, each tick
@@ -57,25 +57,31 @@ Each case runs through `sim_run` and is compared with the analytic answer ([vali
 
 Halving the time step cuts the orbit error by 3.98x, 4.00x and 4.00x, so the integrator is second order as Velocity Verlet should be. Pendulum and projectile cases are left out because the engine has no external or constraint forces.
 
-### Fortran vs CUDA gravity
+### Gravity on the GPU
 
-![CUDA speedup over Fortran](benchmarks/plots/speedup.png)
+![CUDA speedup over each CPU version](benchmarks/plots/speedup.png)
 
-Each backend is forced explicitly and timed over 10 runs after a warm-up ([benchmarks/CROSSOVER.md](benchmarks/CROSSOVER.md)):
+Median of 10 runs after a warm-up, double precision, one `newtonian_gravity()` call including copies ([benchmarks/CROSSOVER.md](benchmarks/CROSSOVER.md)):
 
-- CUDA first beats Fortran at **N = 256** and keeps winning at every larger N measured. The crossover is between 128 and 256 bodies (about 251 by log-log interpolation). At 256 the two are within each other's run-to-run spread (CUDA 10.1 ms, Fortran 10.3 ms), and an earlier run had CUDA slightly slower there, so treat 256 as the break-even point rather than a clear win.
-- The old 64-body threshold was **too low**: at N = 128 the router picked CUDA and took 4.9 ms where Fortran takes 2.6 ms. The threshold is now 256, so the router uses Fortran up to the break-even point.
-- The best speedup is **1.59x at N = 1024** (RTX 3070 vs one Ryzen 7 5800X core; driver 580.196.07, CUDA 12.1, GCC 14.2, Linux 6.11).
-- The speedup stays small because the CUDA path copies every intermediate matrix to and from the GPU. Profiling one call at N = 4096 shows about 2.1 s in `cudaMemcpy` against 0.09 s in kernels, and the kernels themselves are limited by FP64 throughput ([benchmarks/PROFILE.md](benchmarks/PROFILE.md)).
-- Gravity uses about 12 N x N matrices at its peak, so runs stop at N = 8192; 16384 would need about 26 GB.
+| N | CUDA before | CUDA now | Fortran matrices, 1 thread | OpenMP, 1 thread | OpenMP, 16 threads |
+|---|---|---|---|---|---|
+| 1024 | 115.8 ms | 0.64 ms | 177 ms | 1.02 ms | 0.13 ms |
+| 4096 | 2,735 ms | 2.80 ms | 3,792 ms | 13.1 ms | 1.71 ms |
+| 8192 | 10,644 ms | 9.16 ms | 14,951 ms | 52.2 ms | 6.88 ms |
+
+- **About 1,160x faster than the previous CUDA version at N = 8192.** Profiling showed over 2 s of host/device copies around 0.09 s of kernels at N = 4096. The old version ran 34 matrix operations, each with its own copies. Now the bodies are uploaded once and a single kernel sums the forces, which leaves 0.02 ms of copies around a 2.5 ms kernel ([benchmarks/PROFILE.md](benchmarks/PROFILE.md)).
+- **Crossover against Fortran: N ≈ 30**, down from about 251, so the router threshold is now 32. Most of the 1,632x over Fortran at N = 8192 comes from the algorithm: Fortran still runs the N x N matrix form.
+- **Against the same algorithm on the CPU**, CUDA is 5.7x faster than one thread at N = 8192 but reaches only 0.75x the speed of all 16 threads (0.84x per tick in a full `sim_run`). The RTX 3070 runs double precision at 1/64 of its single-precision rate, and the engine uses double precision throughout.
+- The OpenMP loop beats the Fortran matrix path at every N, so it is the natural next CPU backend. It is only a benchmark baseline today.
+- **Known limit:** collision detection examines at most 8192 candidate pairs per tick and silently drops the rest. The benchmark box scenes go over that from N = 1024 (dense) and N = 2048 (sparse), which is why their times level off in the simulation plot.
 
 More plots: [gravity scaling](benchmarks/plots/gravity_scaling.png), [full simulation tick, 1 vs 16 threads](benchmarks/plots/sim_scaling.png). Raw data: [benchmarks/results/](benchmarks/results/).
 
 ### Reproducing
 
 ```bash
-./benchmarks/run.sh                 # builds in Release, records the environment, writes a new CSV (~40 min)
-python3 benchmarks/crossover.py     # crossover table from the newest CSV
+./benchmarks/run.sh                 # builds in Release, records the environment, writes a new CSV (~15 min)
+python3 benchmarks/crossover.py     # comparison tables from the newest CSV
 python3 benchmarks/plot.py          # plots from the newest CSV
 ./benchmarks/profile.sh             # Nsight Systems and Compute profile of one gravity call
 OMP_NUM_THREADS=1 ./build/validation/validate > validation/RESULTS.md

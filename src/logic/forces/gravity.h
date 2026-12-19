@@ -15,6 +15,8 @@
 
 #include "../../models/object.h"
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -39,6 +41,13 @@ extern "C" {
  */
 void newtonian_gravity(const PhysicsObject *objects, int count,
                        Vec3 *forces_out);
+
+/**
+ * @brief True if gravity for @p count bodies should run on the GPU.
+ *
+ * Always false when gravity.c is built without USE_CUDA.
+ */
+bool gravity_use_gpu(int count);
 
 #ifdef __cplusplus
 }

@@ -6,6 +6,10 @@
  * The gravitational constant G is defined locally and applied to each
  * object pair to accumulate net force vectors.
  *
+ * The matrix form below is the CPU (Fortran) backend and the reference for the
+ * CUDA backend, which evaluates the same formula in one kernel
+ * (gravity_gpu.cu).
+ *
  * @author Steven Kight
  * @date 2026-04-09
  */
@@ -13,8 +17,10 @@
 #include "gravity.h"
 #include "../../math/matrix.h"
 #include "../../models/object.h"
+#include "gravity_gpu.h"
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 const double power = 2.0;
@@ -23,21 +29,19 @@ const double g = 6.67430e-11;
 
 // Bodies at or below this count use the Fortran (CPU) backend. Above it, the
 // CUDA (GPU) backend is used. Tune by benchmarking newtonian_gravity() around
-// the boundary on target hardware — CUDA overhead (~26 ops × H↔D transfer per
-// call) dominates for small N where each N×N matrix is tiny.
+// the boundary on target hardware — the fixed cost of a CUDA call (allocation,
+// two copies, kernel launch) dominates for small N.
 //
-// 256 comes from benchmarks/CROSSOVER.md: on an RTX 3070 against one Ryzen 7
-// 5800X core, the two backends break even at about N = 256.
+// 32 comes from benchmarks/CROSSOVER.md: on an RTX 3070 against one Ryzen 7
+// 5800X core, the two backends break even at about N = 32.
 //
 // Can be overridden at compile time (-DGRAVITY_GPU_THRESHOLD=...) to force a
 // backend, e.g. 0 for always CUDA or INT_MAX for always Fortran.
 #ifndef GRAVITY_GPU_THRESHOLD
-#define GRAVITY_GPU_THRESHOLD 256
+#define GRAVITY_GPU_THRESHOLD 32
 #endif
 
-// Returns true if the CUDA backend should be used for an N-body gravity
-// calculation. When USE_CUDA is not defined this always returns false.
-static bool gravity_use_gpu(int count) {
+bool gravity_use_gpu(int count) {
 #ifdef USE_CUDA
     return count > GRAVITY_GPU_THRESHOLD;
 #else
@@ -66,8 +70,8 @@ static bool gravity_use_gpu(int count) {
  * The caller owns the returned data pointers and must free them.
  */
 static void compute_displacements(const PhysicsObject *objects, int count,
-                                  bool use_gpu, double **dx_out,
-                                  double **dy_out, double **dz_out) {
+                                  double **dx_out, double **dy_out,
+                                  double **dz_out) {
     double *x_data = malloc(count * sizeof(double));
     double *y_data = malloc(count * sizeof(double));
     double *z_data = malloc(count * sizeof(double));
@@ -113,17 +117,17 @@ static void compute_displacements(const PhysicsObject *objects, int count,
     // Broadcast each coordinate into N×N matrices, then subtract to get
     // ΔX/ΔY/ΔZ. xi = x * 1^T  (each row is x^T),  xj = 1 * x^T  (each column is
     // x).
-    matrix_mul(&x_col, &ones_row, &xi, use_gpu); // xi[i,j] = x_i
-    matrix_mul(&ones_col, &x_row, &xj, use_gpu); // xj[i,j] = x_j
-    matrix_sub(&xj, &xi, &dx, use_gpu);          // ΔX[i,j] = x_j - x_i
+    matrix_mul(&x_col, &ones_row, &xi, false); // xi[i,j] = x_i
+    matrix_mul(&ones_col, &x_row, &xj, false); // xj[i,j] = x_j
+    matrix_sub(&xj, &xi, &dx, false);          // ΔX[i,j] = x_j - x_i
 
-    matrix_mul(&y_col, &ones_row, &yi, use_gpu);
-    matrix_mul(&ones_col, &y_row, &yj, use_gpu);
-    matrix_sub(&yj, &yi, &dy, use_gpu); // ΔY[i,j] = y_j - y_i
+    matrix_mul(&y_col, &ones_row, &yi, false);
+    matrix_mul(&ones_col, &y_row, &yj, false);
+    matrix_sub(&yj, &yi, &dy, false); // ΔY[i,j] = y_j - y_i
 
-    matrix_mul(&z_col, &ones_row, &zi, use_gpu);
-    matrix_mul(&ones_col, &z_row, &zj, use_gpu);
-    matrix_sub(&zj, &zi, &dz, use_gpu); // ΔZ[i,j] = z_j - z_i
+    matrix_mul(&z_col, &ones_row, &zi, false);
+    matrix_mul(&ones_col, &z_row, &zj, false);
+    matrix_sub(&zj, &zi, &dz, false); // ΔZ[i,j] = z_j - z_i
 
     free(x_data);
     free(y_data);
@@ -158,11 +162,9 @@ static void compute_displacements(const PhysicsObject *objects, int count,
  * @param count      Number of objects (N).
  * @param force_data Pre-allocated N×N row-major buffer. Receives the scalar
  *                   force magnitude between every pair of bodies.
- * @param use_gpu    If true, use the CUDA backend; otherwise Fortran.
  */
 static void newtonian_gravity_forces(const PhysicsObject *objects, int count,
-                                     double *force_data, bool use_gpu,
-                                     const double *dx_data,
+                                     double *force_data, const double *dx_data,
                                      const double *dy_data,
                                      const double *dz_data) {
 
@@ -182,7 +184,7 @@ static void newtonian_gravity_forces(const PhysicsObject *objects, int count,
     double *prod_data = calloc(count * count, sizeof(double));
     Matrix mass_prod = {.rows = count, .cols = count, .data = prod_data}; // NxN
 
-    matrix_mul(&mass_col, &mass_row, &mass_prod, use_gpu);
+    matrix_mul(&mass_col, &mass_row, &mass_prod, false);
 
     free(col_data);
     free(row_data);
@@ -199,9 +201,9 @@ static void newtonian_gravity_forces(const PhysicsObject *objects, int count,
     Matrix dy_s = {count, count, dy_s_data};
     Matrix dz_s = {count, count, dz_s_data};
 
-    matrix_power(&dx, &power, &dx_s, use_gpu);
-    matrix_power(&dy, &power, &dy_s, use_gpu);
-    matrix_power(&dz, &power, &dz_s, use_gpu);
+    matrix_power(&dx, &power, &dx_s, false);
+    matrix_power(&dy, &power, &dy_s, false);
+    matrix_power(&dz, &power, &dz_s, false);
 
     double *xy_dist_data = calloc(count * count, sizeof(double));
     double *dist_data = calloc(count * count, sizeof(double));
@@ -209,8 +211,8 @@ static void newtonian_gravity_forces(const PhysicsObject *objects, int count,
     Matrix xy_dist = {count, count, xy_dist_data};
     Matrix distances = {count, count, dist_data};
 
-    matrix_add(&dx_s, &dy_s, &xy_dist, use_gpu);
-    matrix_add(&xy_dist, &dz_s, &distances, use_gpu);
+    matrix_add(&dx_s, &dy_s, &xy_dist, false);
+    matrix_add(&xy_dist, &dz_s, &distances, false);
 
     free(dx_s_data);
     free(dy_s_data);
@@ -229,7 +231,7 @@ static void newtonian_gravity_forces(const PhysicsObject *objects, int count,
     double *safe_dist_data = calloc(count * count, sizeof(double));
     Matrix safe_distances = {count, count, safe_dist_data};
 
-    matrix_add(&distances, &identity, &safe_distances, use_gpu);
+    matrix_add(&distances, &identity, &safe_distances, false);
 
     free(identity_data);
     free(dist_data);
@@ -238,13 +240,13 @@ static void newtonian_gravity_forces(const PhysicsObject *objects, int count,
     double *mass_dist_data = calloc(count * count, sizeof(double));
     Matrix mass_distance = {count, count, mass_dist_data};
 
-    matrix_div(&mass_prod, &safe_distances, &mass_distance, use_gpu);
+    matrix_div(&mass_prod, &safe_distances, &mass_distance, false);
 
     free(prod_data);
     free(safe_dist_data);
 
     Matrix forces = {count, count, force_data};
-    matrix_scalar_mul(&mass_distance, &g, &forces, use_gpu);
+    matrix_scalar_mul(&mass_distance, &g, &forces, false);
     free(mass_dist_data);
 
     // ── Step 5: ⊙ (J − I) — zero diagonal (self-interaction) entries ─────────
@@ -270,10 +272,9 @@ static void newtonian_gravity_forces(const PhysicsObject *objects, int count,
  * @param count      Number of objects (N).
  * @param directions Pre-allocated Matrix3 of N×N component matrices (x, y, z)
  *                   that will receive the unit direction vectors.
- * @param use_gpu    If true, use the CUDA backend; otherwise Fortran.
  */
 static void newtonian_gravity_directions(int count, Matrix3 *directions,
-                                         bool use_gpu, const double *dx_data,
+                                         const double *dx_data,
                                          const double *dy_data,
                                          const double *dz_data) {
 
@@ -289,9 +290,9 @@ static void newtonian_gravity_directions(int count, Matrix3 *directions,
     Matrix dy_s = {count, count, dy_s_data};
     Matrix dz_s = {count, count, dz_s_data};
 
-    matrix_power(&dx, &power, &dx_s, use_gpu);
-    matrix_power(&dy, &power, &dy_s, use_gpu);
-    matrix_power(&dz, &power, &dz_s, use_gpu);
+    matrix_power(&dx, &power, &dx_s, false);
+    matrix_power(&dy, &power, &dy_s, false);
+    matrix_power(&dz, &power, &dz_s, false);
 
     double *xy_dist_data = calloc(count * count, sizeof(double));
     double *dist_data = calloc(count * count, sizeof(double));
@@ -299,8 +300,8 @@ static void newtonian_gravity_directions(int count, Matrix3 *directions,
     Matrix xy_dist = {count, count, xy_dist_data};
     Matrix distances = {count, count, dist_data};
 
-    matrix_add(&dx_s, &dy_s, &xy_dist, use_gpu);
-    matrix_add(&xy_dist, &dz_s, &distances, use_gpu);
+    matrix_add(&dx_s, &dy_s, &xy_dist, false);
+    matrix_add(&xy_dist, &dz_s, &distances, false);
 
     free(dx_s_data);
     free(dy_s_data);
@@ -317,7 +318,7 @@ static void newtonian_gravity_directions(int count, Matrix3 *directions,
     double *safe_dist_data = calloc(count * count, sizeof(double));
     Matrix safe_dist = {count, count, safe_dist_data};
 
-    matrix_add(&distances, &identity, &safe_dist, use_gpu);
+    matrix_add(&distances, &identity, &safe_dist, false);
     free(identity_data);
     free(dist_data);
 
@@ -325,14 +326,14 @@ static void newtonian_gravity_directions(int count, Matrix3 *directions,
     double *r_data = calloc(count * count, sizeof(double));
     Matrix r_mat = {count, count, r_data};
 
-    matrix_power(&safe_dist, &half, &r_mat, use_gpu);
+    matrix_power(&safe_dist, &half, &r_mat, false);
     free(safe_dist_data);
 
     // Divide each displacement component by r to obtain the unit direction.
     // Output matrices are pre-allocated N×N and owned by the caller.
-    matrix_div(&dx, &r_mat, &directions->x, use_gpu);
-    matrix_div(&dy, &r_mat, &directions->y, use_gpu);
-    matrix_div(&dz, &r_mat, &directions->z, use_gpu);
+    matrix_div(&dx, &r_mat, &directions->x, false);
+    matrix_div(&dy, &r_mat, &directions->y, false);
+    matrix_div(&dz, &r_mat, &directions->z, false);
 
     free(r_data);
 }
@@ -340,17 +341,23 @@ static void newtonian_gravity_directions(int count, Matrix3 *directions,
 void newtonian_gravity(const PhysicsObject *objects, int count,
                        Vec3 *forces_out) {
 
-    const bool use_gpu = gravity_use_gpu(count);
+    if (gravity_use_gpu(count)) {
+        if (newtonian_gravity_gpu(objects, count, forces_out))
+            return;
+        static bool warned = false;
+        if (!warned)
+            fprintf(stderr, "CUDA gravity failed, using the CPU backend\n");
+        warned = true;
+    }
 
     // ── Shared: displacement matrices ΔX, ΔY, ΔZ used by both stages ─────────
     double *dx_data, *dy_data, *dz_data;
-    compute_displacements(objects, count, use_gpu, &dx_data, &dy_data,
-                          &dz_data);
+    compute_displacements(objects, count, &dx_data, &dy_data, &dz_data);
 
     // ── Stage 1: scalar force magnitudes  F[i,j]  (N×N) ─────────────────────
     double *force_data = calloc(count * count, sizeof(double));
-    newtonian_gravity_forces(objects, count, force_data, use_gpu, dx_data,
-                             dy_data, dz_data);
+    newtonian_gravity_forces(objects, count, force_data, dx_data, dy_data,
+                             dz_data);
 
     // ── Stage 2: unit direction tensor  D_hat[i,j]  (N×N×3) ─────────────────
     double *dir_x_data = calloc(count * count, sizeof(double));
@@ -363,8 +370,7 @@ void newtonian_gravity(const PhysicsObject *objects, int count,
         .z = {count, count, dir_z_data},
     };
 
-    newtonian_gravity_directions(count, &directions, use_gpu, dx_data, dy_data,
-                                 dz_data);
+    newtonian_gravity_directions(count, &directions, dx_data, dy_data, dz_data);
     free(dx_data);
     free(dy_data);
     free(dz_data);
@@ -380,9 +386,9 @@ void newtonian_gravity(const PhysicsObject *objects, int count,
     Matrix fvec_y = {count, count, fvec_y_data};
     Matrix fvec_z = {count, count, fvec_z_data};
 
-    matrix_hadamard(&forces, &directions.x, &fvec_x, use_gpu);
-    matrix_hadamard(&forces, &directions.y, &fvec_y, use_gpu);
-    matrix_hadamard(&forces, &directions.z, &fvec_z, use_gpu);
+    matrix_hadamard(&forces, &directions.x, &fvec_x, false);
+    matrix_hadamard(&forces, &directions.y, &fvec_y, false);
+    matrix_hadamard(&forces, &directions.z, &fvec_z, false);
 
     free(force_data);
     free(dir_x_data);
@@ -398,9 +404,9 @@ void newtonian_gravity(const PhysicsObject *objects, int count,
     Matrix sum_y = {count, 1, sum_y_data};
     Matrix sum_z = {count, 1, sum_z_data};
 
-    matrix_row_sum(&fvec_x, &sum_x, use_gpu);
-    matrix_row_sum(&fvec_y, &sum_y, use_gpu);
-    matrix_row_sum(&fvec_z, &sum_z, use_gpu);
+    matrix_row_sum(&fvec_x, &sum_x, false);
+    matrix_row_sum(&fvec_y, &sum_y, false);
+    matrix_row_sum(&fvec_z, &sum_z, false);
 
     free(fvec_x_data);
     free(fvec_y_data);

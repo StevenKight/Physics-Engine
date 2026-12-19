@@ -50,6 +50,7 @@ set(LOGIC_TEST_SOURCES
     logic/test_aabb.c
     logic/test_collision.c
     logic/test_inelastic_collision.c
+    logic/test_sim_run.c
 )
 
 foreach(src IN LISTS LOGIC_TEST_SOURCES)

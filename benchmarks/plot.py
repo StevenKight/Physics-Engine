@@ -2,7 +2,7 @@
 
 Writes:
   gravity_scaling.png  time per gravity call vs N for each backend
-  speedup.png          Fortran time / CUDA time vs N, crossover marked
+  speedup.png          CPU time / CUDA time vs N for each CPU baseline
   sim_scaling.png      time per sim_run tick vs N, 1 thread vs all cores
 
 Usage: python3 benchmarks/plot.py
@@ -13,9 +13,10 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from crossover import CURRENT_THRESHOLD, HERE, find_crossover, latest_csv, load
+from crossover import CURRENT_THRESHOLD, HERE, latest_csv, load
 
 BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
+VIOLET, PINK = "#4a3aa7", "#e87ba4"
 GRID = "#e4e3df"
 TEXT = "#5f5e5a"
 
@@ -50,6 +51,15 @@ def plot_series(ax, rows, label, color, marker, linestyle="-"):
                 capsize=3, markeredgecolor="white")
 
 
+def openmp_lines(series):
+    threads = sorted(t for (s, b, t) in series if (s, b) == ("gravity", "openmp"))
+    return list(zip(threads, (VIOLET, PINK), ("D", "v")))
+
+
+def openmp_label(threads):
+    return f"OpenMP, {threads} thread{'s' if threads > 1 else ''}"
+
+
 def gravity_scaling(series, out):
     fig, ax = plt.subplots(figsize=(7.5, 4.5))
     for backend, label, color, marker in BACKENDS:
@@ -57,6 +67,9 @@ def gravity_scaling(series, out):
         if rows:
             dashed = "--" if backend == "router" else "-"
             plot_series(ax, rows, label, color, marker, dashed)
+    for threads, color, marker in openmp_lines(series):
+        plot_series(ax, series[("gravity", "openmp", threads)],
+                    openmp_label(threads), color, marker)
     style(ax, "Gravity: time per newtonian_gravity() call", "Time (ms)")
     ax.legend(frameon=False)
     fig.tight_layout()
@@ -65,32 +78,31 @@ def gravity_scaling(series, out):
 
 
 def speedup(series, out):
-    fortran = series[("gravity", "fortran", 1)]
     cuda = series[("gravity", "cuda", 1)]
-    ns = sorted(set(fortran) & set(cuda))
-    ratio = [fortran[n]["median_ms"] / cuda[n]["median_ms"] for n in ns]
+    baselines = [(series[("gravity", "fortran", 1)], "vs Fortran matrices, 1 thread",
+                  BLUE, "o")]
+    for threads, color, marker in openmp_lines(series):
+        baselines.append((series[("gravity", "openmp", threads)],
+                          f"vs {openmp_label(threads)}", color, marker))
 
     fig, ax = plt.subplots(figsize=(7.5, 4.5))
-    ax.plot(ns, ratio, color=ORANGE, marker="s", markersize=6, linewidth=2,
-            markeredgecolor="white")
+    for rows, label, color, marker in baselines:
+        ns = sorted(set(rows) & set(cuda))
+        ratio = [rows[n]["median_ms"] / cuda[n]["median_ms"] for n in ns]
+        ax.plot(ns, ratio, label=label, color=color, marker=marker,
+                markersize=6, linewidth=2, markeredgecolor="white")
     ax.axhline(1.0, color=TEXT, linewidth=1)
-    ax.annotate("equal speed", (ns[0], 1.0), xytext=(0, 4),
+    ax.annotate("equal speed", (max(cuda), 1.0), xytext=(0, 4), ha="right",
                 textcoords="offset points", fontsize=9, color=TEXT)
-
     ax.axvline(CURRENT_THRESHOLD, color=TEXT, linewidth=1, linestyle=":")
-    ax.annotate(f"current threshold ({CURRENT_THRESHOLD})",
-                (CURRENT_THRESHOLD, max(ratio)), xytext=(4, 0),
-                textcoords="offset points", fontsize=9, color=TEXT, va="top")
+    ax.annotate(f"router threshold ({CURRENT_THRESHOLD})",
+                (CURRENT_THRESHOLD, 0), xycoords=("data", "axes fraction"),
+                xytext=(4, 6), textcoords="offset points", fontsize=9,
+                color=TEXT)
 
-    result = find_crossover(fortran, cuda)
-    if result and result[2]:
-        estimate = result[2]
-        ax.axvline(estimate, color=ORANGE, linewidth=1, linestyle="--")
-        ax.annotate(f"measured crossover (N ≈ {estimate:.0f})",
-                    (estimate, min(ratio)), xytext=(4, 0),
-                    textcoords="offset points", fontsize=9, color=TEXT)
-
-    style(ax, "CUDA speedup over Fortran (gravity)", "Fortran time / CUDA time")
+    style(ax, "CUDA gravity speedup over each CPU version",
+          "CPU time / CUDA time")
+    ax.legend(frameon=False)
     fig.tight_layout()
     fig.savefig(out / "speedup.png", dpi=150)
     plt.close(fig)
